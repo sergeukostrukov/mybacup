@@ -6,11 +6,13 @@ Bash-скрипты для резервного копирования диск�
 
 ```
 .
-├── liveBacup.sh    # Linux (btrfs + vfat) — полная версия, интерактивный выбор разделов
-├── bacup_win.sh    # Windows (ntfs + vfat) — полная версия, 3 раздела (boot + ntfs×2)
-├── easyBacup.sh    # Linux (btrfs + vfat) — упрощённая, разделы определяются автоматически (№1, №2)
-├── easyBacWin.sh   # Windows (ntfs + vfat) — упрощённая, разделы автоматически (№1 boot, №2 system)
-├── over.sh         # Скрипт восстановления (генерируется в каждый бекап)
+├── arch_bacup.sh     # Arch Linux (vfat + btrfs), whiptail, root без шифрования
+├── omarchy_bacup.sh  # Omarchy (vfat + btrfs), whiptail, root может быть в LUKS
+├── liveBacup.sh      # Linux (btrfs + vfat) — полная версия, интерактивный выбор разделов
+├── bacup_win.sh      # Windows (ntfs + vfat) — полная версия, 3 раздела (boot + ntfs×2)
+├── easyBacup.sh      # Linux (btrfs + vfat) — упрощённая, разделы определяются автоматически (№1, №2)
+├── easyBacWin.sh     # Windows (ntfs + vfat) — упрощённая, разделы автоматически (№1 boot, №2 system)
+├── over.sh           # Пример/шаблон скрипта восстановления (также генерируется в каждый бекап)
 ├── README.md
 ├── AGENTS.md
 └── SESSION_NOTES.md
@@ -40,7 +42,7 @@ for s in *.sh; do bash -n "$s" && echo "OK: $s" || echo "ERROR: $s"; done
 shellcheck -x -i SC1090 *.sh
 
 # Проверка зависимостей
-for cmd in partclone.vfat partclone.btrfs partclone.ntfs sfdisk gzip; do
+for cmd in partclone.vfat partclone.btrfs partclone.ntfs sfdisk gzip lsblk cryptsetup blkid whiptail; do
     command -v "$cmd" >/dev/null 2>&1 || echo "Missing: $cmd"
 done
 ```
@@ -52,11 +54,11 @@ done
 | Правило | Значение |
 |---------|----------|
 | Интерпретатор | `#!/bin/bash` |
-| Strict mode | `set -euo pipefail` |
+| Strict mode | `set -euo pipefail` (для новых/перерабатываемых скриптов; в части старых может быть `set -o pipefail`) |
 | Отступы | 4 пробела |
-| Макс. длина строки | 80 символов |
+| Макс. длина строки | 80 символов (по возможности) |
 | Именование переменных | snake_case |
-| Константы | UPPER_CASE + readonly |
+| Константы | UPPER_CASE + readonly (где уместно) |
 | Комментарии | на русском |
 | Кавычки | всегда, особенно вокруг переменных |
 | `local` | для всех локальных переменных в функциях |
@@ -73,9 +75,11 @@ check_dependencies() → функции → main() → main "$@"
 
 | Утилита | Пакет |
 |---------|-------|
-| `partclone.vfat` / `partclone.btrfs` / `partclone.ntfs` | partclone |
-| `sfdisk`, `lsblk` | util-linux |
+| `partclone.vfat` / `partclone.btrfs` / `partclone.ntfs` / `partclone.dd` | partclone |
+| `sfdisk`, `lsblk`, `blkid` | util-linux |
 | `gzip` / `zcat` | gzip |
+| `cryptsetup` | cryptsetup |
+| `whiptail` | libnewt/newt |
 | `setfont` | kbd (шрифт ter-v32b) |
 
 ---
@@ -84,26 +88,29 @@ check_dependencies() → функции → main() → main "$@"
 
 ```
 [префикс]YYYY-MM-DD-HHMM-SS/
-├── sda.dump       # Таблица разделов (sfdisk -d)
-├── sda1.pcl.gz    # boot (vfat)
-├── sda2.pcl.gz    # root/system (btrfs или ntfs)
-├── sda3.pcl.gz    # ntfs данные (только bacup_win.sh)
-├── sda4.pcl.gz    # ntfs данные (только bacup_win.sh)
-├── readme.txt     # Описание, время, сжатие
-└── over.sh        # Скрипт восстановления (генерируется)
+├── sda.dump              # Таблица разделов (sfdisk -d)
+├── sda1.pcl.gz           # boot (vfat)
+├── sda2.pcl.gz           # root/system (btrfs/ntfs/др.)
+├── sda2.luks-header.img  # Заголовок LUKS (только omarchy_bacup.sh, если root в LUKS)
+├── sda3.pcl.gz           # ntfs данные (только bacup_win.sh)
+├── sda4.pcl.gz           # ntfs данные (только bacup_win.sh)
+├── readme.txt            # Описание, время, сжатие, метаданные
+└── over.sh               # Скрипт восстановления (генерируется)
 ```
 
 ### Различия по скриптам
 
-| Скрипт | Разделы | ФС | Выбор разделов |
-|--------|---------|----|----------------|
-| liveBacup.sh | №1, №2 | vfat + btrfs | Интерактивный |
-| bacup_win.sh | №1, №3, №4 | vfat + ntfs×2 | Интерактивный |
-| easyBacup.sh | №1, №2 | vfat + btrfs | Авто |
-| easyBacWin.sh | №1, №2 | vfat + ntfs | Авто |
+| Скрипт | Разделы | ФС | Выбор разделов | Особенности |
+|--------|---------|----|----------------|-------------|
+| arch_bacup.sh | №1, №2 | vfat + btrfs | Авто (по диску) | whiptail, root без LUKS |
+| omarchy_bacup.sh | №1, №2 | vfat + btrfs (внутри LUKS или без) | Авто (по диску) | whiptail, открытие LUKS, бэкап ФС из mapper, бэкап LUKS header |
+| liveBacup.sh | №1, №2 | vfat + btrfs | Интерактивный | CLI-меню |
+| bacup_win.sh | №1, №3, №4 | vfat + ntfs×2 | Интерактивный | Windows-разметка |
+| easyBacup.sh | №1, №2 | vfat + btrfs | Авто | Упрощённый |
+| easyBacWin.sh | №1, №2 | vfat + ntfs | Авто | Упрощённый |
 
-### NVMe-префикс
-Для NVMe-дисков разделы имеют префикс `p`: `nvme0n1p1`, `nvme0n1p2`. Все скрипты обрабатывают это через проверку `[[ "$namedisk" =~ ^nvme ]]`.
+### NVMe/mmcblk-префикс
+Для NVMe/mmcblk дисков разделы имеют префикс `p`: `nvme0n1p1`, `mmcblk0p1`. Скрипты должны обрабатывать это через проверку имени диска.
 
 ---
 
@@ -114,13 +121,31 @@ check_dependencies() → функции → main() → main "$@"
 sfdisk -d "/dev/$namedisk" > "./$bacdir/sda.dump"
 
 # Клонирование (backup)
-partclone.vfat -c -N -s "/dev/$boot_part" | gzip -c $compression > "./$bacdir/sda1.pcl.gz"
+partclone.vfat  -c -N -s "/dev/$boot_part" | gzip -c $compression > "./$bacdir/sda1.pcl.gz"
 partclone.btrfs -c -N -s "/dev/$root_part" | gzip -c $compression > "./$bacdir/sda2.pcl.gz"
 partclone.ntfs  -c -N -s "/dev/$ntfs_part" | gzip -c $compression > "./$bacdir/sda3.pcl.gz"
 
+# LUKS (omarchy_bacup.sh)
+cryptsetup open "/dev/$root" omarchy_backup_root --type luks -
+cryptsetup luksHeaderBackup "/dev/$root" --header-backup-file "./$bacdir/sda2.luks-header.img"
+cryptsetup close omarchy_backup_root
+
 # Восстановление
-zcat ./sda1.pcl.gz | partclone.vfat -r -N -o /dev/$boot
+zcat ./sda1.pcl.gz | partclone.vfat  -r -N -o /dev/$boot
+zcat ./sda2.pcl.gz | partclone.btrfs -r -N -o /dev/$root_target
 ```
+
+---
+
+## Особенности omarchy_bacup.sh
+
+- Поддерживает root на `btrfs` внутри `LUKS2` (типичный layout Omarchy).
+- Если раздел root имеет `FSTYPE=crypto_LUKS`, скрипт:
+  - предлагает использовать уже открытый `/dev/mapper/*` (если есть);
+  - иначе запрашивает пароль и открывает контейнер.
+- Образ root снимается с **открытой файловой системы** (`partclone.btrfs -s /dev/mapper/...`), а не с сырого LUKS-раздела.
+- Сохраняется `sda2.luks-header.img` для аварийного восстановления заголовка.
+- В `over.sh` при восстановлении: если целевой root — LUKS, запрашивается пароль, контейнер открывается, образ ФС восстанавливается внутрь mapper, затем контейнер закрывается.
 
 ---
 
@@ -128,13 +153,13 @@ zcat ./sda1.pcl.gz | partclone.vfat -r -N -o /dev/$boot
 
 1. `check_dependencies` — проверка утилит
 2. `setup_font` — шрифт ter-v32b для кириллицы
-3. `show_time` — отображение/установка системного времени
-4. `select_disk` — выбор диска (lsblk, интерактивный или авто)
-5. `select_partitions` — выбор разделов (только полные версии)
-6. `confirm_selection` — подтверждение
-7. `create_backup_dir` — создание директории с префиксом
-8. `select_compression` --fast / -6 / --best
-9. `backup` → preview → dump → clone → create_restore_script
+3. `show_time`/`screen_time` — отображение/установка системного времени
+4. `select_disk`/`screen_select_disk` — выбор диска (lsblk)
+5. `select_partitions`/`detect_root_source` — выбор разделов или определение источника root (для LUKS)
+6. `confirm_selection`/`screen_summary` — подтверждение
+7. `create_backup_dir`/`screen_prefix` + описание — создание директории и метаданных
+8. `select_compression`/`screen_compression` — выбор сжатия
+9. `backup` → dump → (luks header) → clone → create_restore_script
 
 ---
 
